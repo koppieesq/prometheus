@@ -392,6 +392,9 @@ prm rm <site>                       delete a site: containers, volumes, files, e
 prm all [--type T[,T...]] <command> [args]   run a site command against every site (of those types)
 prm update [--no-cache]             security updates: pull every image (php, nginx, mariadb, caddy...),
                                     rebuild php, recreate what was running, then `prm versions`
+prm update-drupals [--site a,b] [--skip c] [--no-composer] [--dry-run]
+                                    every Drupal site: composer install, clear css/js/php caches, deploy
+                                    (updatealldrupals, run in a container; see docs/operations.md)
 prm versions                        php/python, nginx and Drupal core per site, and the edge's caddy
 prm migrate <site> <domains> --code <dir> --db <dump> [--files <dir>] [--from-site <dir>]
             [--docroot <path>] [--size S]

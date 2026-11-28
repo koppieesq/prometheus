@@ -1,0 +1,17 @@
+{
+    "name": "prometheus/cli",
+    "description": "PHP tools that prm runs in a container, so the host needs only Docker",
+    "type": "project",
+    "license": "GPL-3.0-or-later",
+    "repositories": [
+        { "type": "vcs", "url": "https://github.com/koppieesq/updatealldrupals" }
+    ],
+    "require": {
+        "koppie/updateallthedrupals": "dev-main"
+    },
+    "minimum-stability": "dev",
+    "prefer-stable": true,
+    "config": {
+        "sort-packages": true
+    }
+}
