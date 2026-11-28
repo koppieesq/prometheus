@@ -211,6 +211,27 @@ bin/prm all --type drupal,headless deploy
 bin/prm versions
 ```
 
+Or, to install whatever each site's lock now says and deploy, every Drupal site in one go:
+
+```sh
+bin/prm update-drupals --dry-run     # see what it will run
+bin/prm update-drupals               # or --site alpha,beta / --skip gamma / --no-composer
+```
+
+Per site, `update-drupals` runs `composer install --no-dev`, empties the `css/`, `js/` and `php/`
+caches in the uploads, runs `prm <site> deploy`, then turns maintenance mode off. Like `prm all`, it
+carries on past a failed site and names the failures at the end. It is
+[updatealldrupals](https://github.com/koppieesq/updatealldrupals), a Robo (PHP) tool, run in the
+`prm/cli` image (`images/cli`), so the host still needs only Docker. The image is built the first
+time and rebuilt by `prm update`. To change what it does on this host, write `update-drupals.yml` at
+the top of the checkout (not committed) with any keys from the tool's
+[robo.yml](https://github.com/koppieesq/updatealldrupals/blob/main/robo.yml), e.g.:
+
+```yaml
+clear_file_dirs: []        # don't touch the uploads
+drush_after_deploy: []     # leave maintenance mode alone
+```
+
 Keep the quotes around `"drupal/core-*"` so the shell doesn't expand it. `deploy` is required, not
 optional: it runs the database updates, and with `PHP_OPCACHE_VALIDATE=0` php keeps serving the old
 core from opcache until it restarts.

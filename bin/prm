@@ -7,6 +7,8 @@
 #   prm rm <site>                       delete a site: containers, volumes, files, edge route
 #   prm all [--type T[,T...]] <command> [args]   run a site command against every site (or every site of a type)
 #   prm update [--no-cache]             security updates: pull every image, rebuild php, restart what was running
+#   prm update-drupals [--site a,b] [--skip c] [--no-composer] [--dry-run]   every Drupal site: composer install,
+#                                       clear css/js/php caches, deploy (updatealldrupals, run in the prm/cli image)
 #   prm versions                        what every site is running: php/python, nginx, Drupal core, and the edge's caddy
 #   prm migrate <site> <domains> --code <dir> --db <dump> [--files <dir>] [--from-site <dir>] [--docroot <path>]   import an existing site
 #   prm migrate-static <site> <domains> --code <dir> [--docroot <path>]   import an existing plain-HTML site (nginx only)
@@ -30,6 +32,8 @@ PYTHON_HARDENED="$ROOT/stack/compose.python.hardened.yaml"
 EDGE_DIR="$ROOT/edge"
 MONITOR_DIR="$ROOT/monitor"
 MONITOR_ROUTE="$EDGE_DIR/sites/_monitor.caddy"   # the leading _ keeps it out of the site-name space
+CLI_DIR="$ROOT/images/cli"
+CLI_IMAGE=prm/cli                   # PHP tools run in a container (ADR 0001): images/cli
 DEMO_PASS="${PRM_DEMO_PASS:-admin}" # `prm demo` only; never used by a real site
 
 die()  { echo "prm: $*" >&2; exit 1; }
@@ -470,6 +474,11 @@ cmd_update() { # security updates: refresh every image, rebuild php, restart wha
   ensure_network
   if refresh_edge; then :; else rc=1; failed="$failed edge"; fi
   if refresh_monitor; then :; else rc=1; failed="$failed monitor"; fi
+  if docker image inspect "$CLI_IMAGE" >/dev/null 2>&1; then   # only once `update-drupals` has built it
+    info "--- $CLI_IMAGE ---"
+    # --no-cache always: the composer layer would otherwise keep the tools it first installed
+    if build_cli --pull --no-cache; then :; else rc=1; failed="$failed $CLI_IMAGE"; fi
+  fi
   for site in $(site_names); do
     info "--- $site ---"
     if refresh_site "$site" ${nocache[@]+"${nocache[@]}"}; then :; else rc=1; failed="$failed $site"; fi
@@ -478,6 +487,32 @@ cmd_update() { # security updates: refresh every image, rebuild php, restart wha
   info "--- versions now running ---"
   cmd_versions
   return $rc
+}
+
+# build_cli [docker build args...]: the prm/cli image (images/cli), once; `prm update` rebuilds it
+build_cli() {
+  if [ $# -eq 0 ] && docker image inspect "$CLI_IMAGE" >/dev/null 2>&1; then return 0; fi
+  info "building $CLI_IMAGE"
+  docker build "$@" -t "$CLI_IMAGE" "$CLI_DIR"
+}
+
+# Run updatealldrupals (PHP/Robo) in the prm/cli container, so the host still needs only docker.
+# It drives the sites through this same bin/prm, so the container gets:
+# - the checkout (and the sites dir) at the same path as on the host: site.env holds host paths,
+#   and the docker daemon resolves bind mounts on the host, so they must mean the same thing inside;
+# - the docker socket, and the caller's uid plus the socket's group, so what it writes is ours.
+cmd_update_drupals() {
+  local sock=/var/run/docker.sock tty=() gid mounts
+  build_cli
+  mounts=(-v "$ROOT:$ROOT" -v "$sock:$sock")
+  case "$SITES_DIR/" in "$ROOT"/*) ;; *) mounts+=(-v "$SITES_DIR:$SITES_DIR");; esac
+  # the socket's group as the daemon's host sees it (under colima/Docker Desktop that's the VM, not this machine)
+  gid="$(docker run --rm --entrypoint stat -v "$sock:$sock" "$CLI_IMAGE" -c %g "$sock")" || die "can't reach the docker socket"
+  if [ -t 0 ] && [ -t 1 ]; then tty=(-t); fi
+  docker run --rm -i ${tty[@]+"${tty[@]}"} -u "$(id -u):$(id -g)" --group-add "$gid" \
+    -e HOME=/tmp -e PRM_ROOT="$ROOT" -e PRM_SITES_DIR="$SITES_DIR" \
+    -e PRM_HARDENED="${PRM_HARDENED:-0}" -e EDGE_NETWORK="$(edge_network)" \
+    "${mounts[@]}" -w "$ROOT" "$CLI_IMAGE" updateme "$@"
 }
 
 cmd_versions() { # read from the live containers, not from config: proof of what is actually patched
@@ -1067,6 +1102,7 @@ case "${1:-}" in
   migrate-static) shift; cmd_migrate_static "$@";;
   route) shift; cmd_route "$@";;
   update) shift; cmd_update "$@";;
+  update-drupals) shift; cmd_update_drupals "$@";;
   versions) cmd_versions;;
   ls)   cmd_ls;;
   rm)   shift; cmd_rm "$@";;

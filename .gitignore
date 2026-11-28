@@ -4,6 +4,7 @@
 /edge/sites/*.caddy
 /edge/sites/*.d/
 /edge/.env
+/update-drupals.yml
 *.env
 !*.env.example
 /backups/
