@@ -242,7 +242,9 @@ carries on past a failed site and names the failures at the end. It is
 [updatealldrupals](https://github.com/koppieesq/updatealldrupals), a Robo (PHP) tool, run in the
 `prm/cli` image (`images/cli`), so the host still needs only Docker. The image is built the first
 time and rebuilt by `prm update`, which also runs it on the running Drupal sites once every image
-is updated (see above). To change what it does on this host, write `update-drupals.yml` at
+is updated (see above). Both builds skip Docker's cache, so a new updatealldrupals is picked up.
+To get one without a full `prm update`, run `docker rmi prm/cli` and the next `update-drupals`
+rebuilds it. To change what it does on this host, write `update-drupals.yml` at
 the top of the checkout (not committed) with any keys from the tool's
 [robo.yml](https://github.com/koppieesq/updatealldrupals/blob/main/robo.yml), e.g.:
 

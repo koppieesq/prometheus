@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 # prm/cli: PHP tools that prm runs in a container (ADR 0001), so the host needs only Docker.
 # Today that's updatealldrupals, run by `prm update-drupals`. Built on first use;
-# `prm update` rebuilds it, which also picks up a new updatealldrupals.
+# `prm update` rebuilds it, which also picks up a new updatealldrupals. Both build with
+# --no-cache, so `docker rmi prm/cli` is enough to get the newest tool.
 #
 # The tools drive the sites through bin/prm, so the image carries the docker CLI and
 # compose plugin, and prm mounts the docker socket. That is root-equivalent: this image
