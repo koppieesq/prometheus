@@ -10,7 +10,8 @@
 #                                       running; if all of that worked, update-drupals --site <the running Drupal sites>
 #                                       (--no-drupals: don't); then the version table, what changed colored green
 #   prm update-drupals [--site a,b] [--skip c] [--no-composer] [--dry-run]   every Drupal site: composer install,
-#                                       clear css/js/php caches, deploy (updatealldrupals, run in the prm/cli image)
+#                                       clear css/js/php caches, drush updb -y + cr, restart php; no cim
+#                                       (updatealldrupals, run in the prm/cli image)
 #   prm versions                        what every site is running: php/python, nginx, Drupal core, and the edge's caddy
 #   prm migrate <site> <domains> --code <dir> --db <dump> [--files <dir>] [--from-site <dir>] [--docroot <path>]   import an existing site
 #   prm migrate-static <site> <domains> --code <dir> [--docroot <path>]   import an existing plain-HTML site (nginx only)
@@ -486,8 +487,7 @@ cmd_update() { # security updates: refresh every image, rebuild php, restart wha
   if refresh_monitor; then :; else rc=1; failed="$failed monitor"; fi
   if docker image inspect "$CLI_IMAGE" >/dev/null 2>&1; then   # only once `update-drupals` has built it
     info "--- $CLI_IMAGE ---"
-    # --no-cache always: the composer layer would otherwise keep the tools it first installed
-    if build_cli --pull --no-cache; then :; else rc=1; failed="$failed $CLI_IMAGE"; fi
+    if build_cli --rebuild; then :; else rc=1; failed="$failed $CLI_IMAGE"; fi
   fi
   for site in $(site_names); do
     info "--- $site ---"
@@ -498,7 +498,7 @@ cmd_update() { # security updates: refresh every image, rebuild php, restart wha
       info "skipping update-drupals: fix the failures above, then 'prm update-drupals'"
     elif sites="$(running_drupals "$stopped")" && [ -n "$sites" ]; then
       # its own prm/cli container, told exactly which sites: a stopped one stays stopped (its
-      # deploy would start it). A subshell, so its die can't skip the versions table.
+      # drush and php restart would start it). A subshell, so its die can't skip the versions table.
       info "--- update-drupals: $sites ---"
       if (cmd_update_drupals --site "$sites"); then :; else rc=1; failed="$failed update-drupals"; fi
     else
@@ -523,11 +523,14 @@ running_drupals() {
   printf '%s' "$list"
 }
 
-# build_cli [docker build args...]: the prm/cli image (images/cli), once; `prm update` rebuilds it
+# build_cli [--rebuild]: the prm/cli image (images/cli), built when it's missing, or always with
+# --rebuild (`prm update`). Always --pull --no-cache: the composer layer's cache key is the base
+# image and composer.json, which can't see updatealldrupals' dev-main move, so a cached build
+# would bring the old tool back even after `docker rmi prm/cli`.
 build_cli() {
-  if [ $# -eq 0 ] && docker image inspect "$CLI_IMAGE" >/dev/null 2>&1; then return 0; fi
+  if [ "${1:-}" != --rebuild ] && docker image inspect "$CLI_IMAGE" >/dev/null 2>&1; then return 0; fi
   info "building $CLI_IMAGE"
-  docker build "$@" -t "$CLI_IMAGE" "$CLI_DIR"
+  docker build --pull --no-cache -t "$CLI_IMAGE" "$CLI_DIR"
 }
 
 # Run updatealldrupals (PHP/Robo) in the prm/cli container, so the host still needs only docker.
