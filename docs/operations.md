@@ -133,7 +133,7 @@ restart of a few seconds. The edge's restart is a sub-second blip for every site
 
 If all of that succeeded, it then runs [`prm update-drupals`](#drupal-core) in its own `prm/cli`
 container, with `--site` set to the Drupal (`drupal`/`headless`) sites that are running. Stopped
-sites are left out, because a deploy would start them. If anything failed, it skips this step and
+sites are left out, because updating them would start them. If anything failed, it skips this step and
 says so. Fix the failures, then run `prm update-drupals` yourself. `--no-drupals` turns the step off.
 
 It finishes by running `prm versions`, which reads each version from the live containers, so you
@@ -234,7 +234,10 @@ bin/prm update-drupals               # or --site alpha,beta / --skip gamma / --n
 ```
 
 Per site, `update-drupals` runs `composer install --no-dev`, empties the `css/`, `js/` and `php/`
-caches in the uploads, runs `prm <site> deploy`, then turns maintenance mode off. Like `prm all`, it
+caches in the uploads, runs `drush updb -y` and `drush cr`, then restarts php so opcache drops the old
+code. It doesn't run `prm <site> deploy`, because `drush deploy` includes `config:import`, and
+importing config unattended on every site can wipe a site whose sync directory is empty or stale.
+Import config yourself, per site, when there is some: `bin/prm <site> drush cim`. Like `prm all`, it
 carries on past a failed site and names the failures at the end. It is
 [updatealldrupals](https://github.com/koppieesq/updatealldrupals), a Robo (PHP) tool, run in the
 `prm/cli` image (`images/cli`), so the host still needs only Docker. The image is built the first
@@ -245,7 +248,10 @@ the top of the checkout (not committed) with any keys from the tool's
 
 ```yaml
 clear_file_dirs: []        # don't touch the uploads
-drush_after_deploy: []     # leave maintenance mode alone
+drush_commands:            # replaces the default list (updb -y, cr)
+  - 'updb -y'
+  - 'state:set system.maintenance_mode 0 --input-format=integer'
+  - 'cr'
 ```
 
 Keep the quotes around `"drupal/core-*"` so the shell doesn't expand it. `deploy` is required, not
