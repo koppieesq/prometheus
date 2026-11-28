@@ -6,8 +6,9 @@
 #   prm ls
 #   prm rm <site>                       delete a site: containers, volumes, files, edge route
 #   prm all [--type T[,T...]] <command> [args]   run a site command against every site (or every site of a type)
-#   prm update [--no-cache]             security updates: pull every image, rebuild php, restart what was running,
-#                                       then the version table with what changed colored (green = new stable)
+#   prm update [--no-cache] [--no-drupals]   security updates: pull every image, rebuild php, restart what was
+#                                       running; if all of that worked, update-drupals --site <the running Drupal sites>
+#                                       (--no-drupals: don't); then the version table, what changed colored green
 #   prm update-drupals [--site a,b] [--skip c] [--no-composer] [--dry-run]   every Drupal site: composer install,
 #                                       clear css/js/php caches, deploy (updatealldrupals, run in the prm/cli image)
 #   prm versions                        what every site is running: php/python, nginx, Drupal core, and the edge's caddy
@@ -423,7 +424,8 @@ cmd_all() { # run one site command against every site, without stopping at the f
 # the containers - but only if the site was running; a site you stopped stays stopped.
 # Runs as an `if` condition (errexit is off), hence the explicit `|| return 1`s.
 # $built is cmd_update's: the PHP versions already rebuilt in this run, so that
-# twenty sites on 8.4 compile the image once, not twenty times.
+# twenty sites on 8.4 compile the image once, not twenty times. $stopped is cmd_update's too:
+# the sites that weren't running, which its update-drupals step then leaves out.
 refresh_site() {
   local site="$1" env version running; shift
   env="$(site_env "$site")"
@@ -448,6 +450,7 @@ refresh_site() {
   if [ -n "$running" ]; then
     dc "$site" up -d --wait --wait-timeout 300 --remove-orphans || return 1   # recreates only what changed
   else
+    stopped="$stopped${stopped:+,}$site"
     info "$site is not running: its images are refreshed and 'prm $site up' will use them"
   fi
 }
@@ -465,13 +468,17 @@ refresh_monitor() { # optional: only when it has been set up
   monitor_dc pull || return 1
   if monitor_running; then monitor_dc up -d --wait || return 1; fi
 }
-cmd_update() { # security updates: refresh every image, rebuild php, restart what was running, then prove it
-  local nocache=() site built=" " rc=0 failed="" before=""
-  case "${1:-}" in
-    "") ;;
-    --no-cache) nocache=(--no-cache);;   # also re-runs the Dockerfile's apt-get upgrade
-    *) die "usage: prm update [--no-cache]";;
-  esac
+cmd_update() { # security updates: refresh every image, rebuild php, restart what was running,
+  # then update-drupals on the running Drupal sites, then prove it
+  local nocache=() drupals=1 site built=" " stopped="" rc=0 failed="" before="" sites
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --no-cache) nocache=(--no-cache);;   # also re-runs the Dockerfile's apt-get upgrade
+      --no-drupals) drupals=0;;
+      *) die "usage: prm update [--no-cache] [--no-drupals]";;
+    esac
+    shift
+  done
   ensure_network
   # a baseline for the closing table, so what this run changed stands out (only worth the docker execs on a terminal)
   if use_color; then before="$(versions_rows)"; fi
@@ -486,10 +493,34 @@ cmd_update() { # security updates: refresh every image, rebuild php, restart wha
     info "--- $site ---"
     if refresh_site "$site" ${nocache[@]+"${nocache[@]}"}; then :; else rc=1; failed="$failed $site"; fi
   done
+  if [ $drupals = 1 ]; then
+    if [ $rc != 0 ]; then
+      info "skipping update-drupals: fix the failures above, then 'prm update-drupals'"
+    elif sites="$(running_drupals "$stopped")" && [ -n "$sites" ]; then
+      # its own prm/cli container, told exactly which sites: a stopped one stays stopped (its
+      # deploy would start it). A subshell, so its die can't skip the versions table.
+      info "--- update-drupals: $sites ---"
+      if (cmd_update_drupals --site "$sites"); then :; else rc=1; failed="$failed update-drupals"; fi
+    else
+      info "no running Drupal site: skipping update-drupals"
+    fi
+  fi
   [ -n "$failed" ] && info "failed:$failed"
   info "--- versions now running ---"
   cmd_versions "$before"
   return $rc
+}
+
+# running_drupals <stopped,sites>: the drupal/headless sites (updatealldrupals' default
+# site_types) not in that list, comma-separated for its --site. Empty: nothing for it to do,
+# so prm/cli isn't even built.
+running_drupals() {
+  local site list=""
+  for site in $(site_names); do
+    case ",$1," in *",$site,"*) continue;; esac
+    case "$(envget "$(site_env "$site")" APP_TYPE generic)" in drupal|headless) list="$list${list:+,}$site";; esac
+  done
+  printf '%s' "$list"
 }
 
 # build_cli [docker build args...]: the prm/cli image (images/cli), once; `prm update` rebuilds it
