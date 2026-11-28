@@ -10,7 +10,8 @@
 #                                       running; if all of that worked, update-drupals --site <the running Drupal sites>
 #                                       (--no-drupals: don't); then the version table, what changed colored green
 #   prm update-drupals [--site a,b] [--skip c] [--no-composer] [--dry-run]   every Drupal site: composer install,
-#                                       clear css/js/php caches, deploy (updatealldrupals, run in the prm/cli image)
+#                                       clear css/js/php caches, drush updb -y + cr, restart php; no cim
+#                                       (updatealldrupals, run in the prm/cli image)
 #   prm versions                        what every site is running: php/python, nginx, Drupal core, and the edge's caddy
 #   prm migrate <site> <domains> --code <dir> --db <dump> [--files <dir>] [--from-site <dir>] [--docroot <path>]   import an existing site
 #   prm migrate-static <site> <domains> --code <dir> [--docroot <path>]   import an existing plain-HTML site (nginx only)
@@ -498,7 +499,7 @@ cmd_update() { # security updates: refresh every image, rebuild php, restart wha
       info "skipping update-drupals: fix the failures above, then 'prm update-drupals'"
     elif sites="$(running_drupals "$stopped")" && [ -n "$sites" ]; then
       # its own prm/cli container, told exactly which sites: a stopped one stays stopped (its
-      # deploy would start it). A subshell, so its die can't skip the versions table.
+      # drush and php restart would start it). A subshell, so its die can't skip the versions table.
       info "--- update-drupals: $sites ---"
       if (cmd_update_drupals --site "$sites"); then :; else rc=1; failed="$failed update-drupals"; fi
     else

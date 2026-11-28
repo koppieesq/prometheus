@@ -395,7 +395,8 @@ prm update [--no-cache] [--no-drupals]   security updates: pull every image (php
                                     worked, update-drupals on the running Drupal sites; then
                                     `prm versions` (what changed is colored: green = new stable version)
 prm update-drupals [--site a,b] [--skip c] [--no-composer] [--dry-run]
-                                    every Drupal site: composer install, clear css/js/php caches, deploy
+                                    every Drupal site: composer install, clear css/js/php caches, drush updb
+                                    + cr, restart php (no config import)
                                     (updatealldrupals, run in a container; see docs/operations.md)
 prm versions                        php/python, nginx and Drupal core per site, and the edge's caddy
 prm migrate <site> <domains> --code <dir> --db <dump> [--files <dir>] [--from-site <dir>]
