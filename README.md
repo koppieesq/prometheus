@@ -392,6 +392,7 @@ prm rm <site>                       delete a site: containers, volumes, files, e
 prm all [--type T[,T...]] <command> [args]   run a site command against every site (of those types)
 prm update [--no-cache]             security updates: pull every image (php, nginx, mariadb, caddy...),
                                     rebuild php, recreate what was running, then `prm versions`
+                                    (what changed is colored: green = new stable version)
 prm update-drupals [--site a,b] [--skip c] [--no-composer] [--dry-run]
                                     every Drupal site: composer install, clear css/js/php caches, deploy
                                     (updatealldrupals, run in a container; see docs/operations.md)

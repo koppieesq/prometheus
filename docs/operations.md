@@ -132,17 +132,25 @@ The PHP image is compiled once per `PHP_VERSION`, not once per site. Recreating 
 restart of a few seconds. The edge's restart is a sub-second blip for every site.
 
 It finishes by running `prm versions`, which reads each version from the live containers, so you
-can prove the fleet is patched rather than assume it:
+can prove the fleet is patched rather than assume it. DB is the MariaDB server version (`(down)` if
+the db container isn't running; static and python sites have none):
 
 ```
 ==> --- versions now running ---
-SITE                 TYPE      RUNTIME          NGINX     DRUPAL
-blog                 drupal    php 8.4.28       1.30.7    11.4.13
-shop                 generic   php 8.4.28       1.30.7    -
-brochure             static    -                1.30.7    -
-bot                  python    python 3.12.12   -         -
+SITE                 TYPE      RUNTIME          NGINX     DB        DRUPAL
+blog                 drupal    php 8.4.28       1.30.7    11.8.9    11.4.13
+shop                 generic   php 8.4.28       1.30.7    11.8.9    -
+brochure             static    -                1.30.7    -         -
+bot                  python    python 3.12.12   -         -         -
 (edge)               caddy     v2.11.8
 ```
+
+On a terminal, `prm update` colors what this run changed: it reads the same versions before it
+starts and compares. **Green** is a new stable version, **yellow** a new pre-release (`rc`, `beta`,
+`alpha`, `dev`), and **red** a container that was running before and isn't now. A site you started
+during the run (`(not running)` to a version) isn't colored, because that isn't an update. Set
+`NO_COLOR=1`, or pipe the output, to get plain text. The plain `prm versions` command is never
+colored.
 
 `prm update` keeps going when a site fails (a pull, a build, or a container that never becomes
 healthy), lists the failures at the end, and exits non-zero. Check those sites before you call the

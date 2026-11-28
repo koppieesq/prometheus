@@ -6,7 +6,8 @@
 #   prm ls
 #   prm rm <site>                       delete a site: containers, volumes, files, edge route
 #   prm all [--type T[,T...]] <command> [args]   run a site command against every site (or every site of a type)
-#   prm update [--no-cache]             security updates: pull every image, rebuild php, restart what was running
+#   prm update [--no-cache]             security updates: pull every image, rebuild php, restart what was running,
+#                                       then the version table with what changed colored (green = new stable)
 #   prm update-drupals [--site a,b] [--skip c] [--no-composer] [--dry-run]   every Drupal site: composer install,
 #                                       clear css/js/php caches, deploy (updatealldrupals, run in the prm/cli image)
 #   prm versions                        what every site is running: php/python, nginx, Drupal core, and the edge's caddy
@@ -465,13 +466,15 @@ refresh_monitor() { # optional: only when it has been set up
   if monitor_running; then monitor_dc up -d --wait || return 1; fi
 }
 cmd_update() { # security updates: refresh every image, rebuild php, restart what was running, then prove it
-  local nocache=() site built=" " rc=0 failed=""
+  local nocache=() site built=" " rc=0 failed="" before=""
   case "${1:-}" in
     "") ;;
     --no-cache) nocache=(--no-cache);;   # also re-runs the Dockerfile's apt-get upgrade
     *) die "usage: prm update [--no-cache]";;
   esac
   ensure_network
+  # a baseline for the closing table, so what this run changed stands out (only worth the docker execs on a terminal)
+  if use_color; then before="$(versions_rows)"; fi
   if refresh_edge; then :; else rc=1; failed="$failed edge"; fi
   if refresh_monitor; then :; else rc=1; failed="$failed monitor"; fi
   if docker image inspect "$CLI_IMAGE" >/dev/null 2>&1; then   # only once `update-drupals` has built it
@@ -485,7 +488,7 @@ cmd_update() { # security updates: refresh every image, rebuild php, restart wha
   done
   [ -n "$failed" ] && info "failed:$failed"
   info "--- versions now running ---"
-  cmd_versions
+  cmd_versions "$before"
   return $rc
 }
 
@@ -515,12 +518,13 @@ cmd_update_drupals() {
     "${mounts[@]}" -w "$ROOT" "$CLI_IMAGE" updateme "$@"
 }
 
-cmd_versions() { # read from the live containers, not from config: proof of what is actually patched
-  local site env type dir runtime nginx drupal
-  printf '%-20s %-9s %-16s %-9s %s\n' SITE TYPE RUNTIME NGINX DRUPAL
+# versions_rows: one "site|type|runtime|nginx|db|drupal" line per site, read from the live containers
+# (not from config: proof of what is actually patched), plus an "(edge)|caddy|<version>" line.
+versions_rows() {
+  local site env type dir runtime nginx db drupal caddy
   for site in $(site_names); do
     env="$(site_env "$site")"; type="$(envget "$env" APP_TYPE generic)"; dir="$(envget "$env" SITE_DIR)"
-    runtime=-; nginx=-; drupal=-
+    runtime=-; nginx=-; db=-; drupal=-
     if is_python "$site"; then
       runtime="$(dc "$site" exec -T app python -c 'import platform; print("python", platform.python_version())' 2>/dev/null)" \
         || runtime="(not running)"
@@ -529,16 +533,57 @@ cmd_versions() { # read from the live containers, not from config: proof of what
       [ -n "$nginx" ] || nginx="(down)"
       if ! is_static "$site"; then
         runtime="$(dc "$site" exec -T php php -r 'echo "php ", PHP_VERSION;' 2>/dev/null)" || runtime="(not running)"
+        # "mariadbd  Ver 11.8.9-MariaDB-ubu2404 for ..." -> 11.8.9: the server binary, no credentials needed
+        db="$(dc "$site" exec -T db mariadbd --version 2>/dev/null | sed -n 's/.* Ver \([^ ]*\).*/\1/p' | sed 's/-MariaDB.*//')" || db=""
+        [ -n "$db" ] || db="(down)"
       fi
     fi
     # Drupal core as installed on disk; php only loads it after `prm <site> deploy` restarts it
     drupal="$(sed -n "s/.*const VERSION = '\([^']*\)'.*/\1/p" "$dir/app/$(envget "$env" DOCROOT public)/core/lib/Drupal.php" 2>/dev/null | head -n1)" || drupal=""
-    printf '%-20s %-9s %-16s %-9s %s\n' "$site" "$type" "$runtime" "$nginx" "${drupal:--}"
+    printf '%s|%s|%s|%s|%s|%s\n' "$site" "$type" "$runtime" "$nginx" "$db" "${drupal:--}"
   done
   if [ -f "$EDGE_DIR/.env" ]; then
-    local caddy; caddy="$(edge_dc exec -T caddy caddy version 2>/dev/null)" || caddy="(not running)"
-    printf '%-20s %-9s %s\n' "(edge)" caddy "${caddy%% *}"
+    caddy="$(edge_dc exec -T caddy caddy version 2>/dev/null)" || caddy="(not running)"
+    printf '(edge)|caddy|%s\n' "${caddy%% *}"
   fi
+}
+
+use_color() { [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; }
+
+is_prerelease() { printf '%s' "$1" | grep -qiE 'alpha|beta|rc|dev|preview|snapshot'; }
+
+# vcell <baseline> <site> <field#> <value> <width>: the value padded to width, colored if it differs
+# from the baseline's: green = a new stable version, yellow = a new pre-release, red = it ran before
+# and doesn't now. Going from "-" or "(not running)" to a version is a start, not an update: no color.
+vcell() {
+  local new="$4" old="" cell code=""
+  cell="$(printf "%-${5}s" "$new")"
+  [ -n "$1" ] && old="$(printf '%s\n' "$1" | awk -F'|' -v s="$2" -v c="$3" '$1 == s { print $c; exit }')"
+  if [ -n "$old" ] && [ "$old" != "$new" ]; then
+    if [[ "$new" == "("* ]]; then
+      [[ "$old" == "("* || "$old" == - ]] || code=31
+    elif [[ "$old" != "("* && "$old" != - && "$new" != - ]]; then
+      if is_prerelease "$new"; then code=33; else code=32; fi
+    fi
+  fi
+  if [ -n "$code" ]; then printf '\033[%sm%s\033[0m' "$code" "$cell"; else printf '%s' "$cell"; fi
+}
+
+# cmd_versions [baseline]: the version table. `prm update` passes the versions_rows it took before
+# updating, so what changed is colored (on a terminal, unless NO_COLOR is set).
+cmd_versions() {
+  local base="${1:-}" site type runtime nginx db drupal
+  use_color || base=""
+  printf '%-20s %-9s %-16s %-9s %-9s %s\n' SITE TYPE RUNTIME NGINX DB DRUPAL
+  while IFS='|' read -r site type runtime nginx db drupal; do
+    [ -n "$site" ] || continue
+    if [ "$site" = "(edge)" ]; then
+      printf '%-20s %-9s %s\n' "$site" "$type" "$(vcell "$base" "$site" 3 "$runtime" 0)"
+    else
+      printf '%-20s %-9s %s %s %s %s\n' "$site" "$type" "$(vcell "$base" "$site" 3 "$runtime" 16)" \
+        "$(vcell "$base" "$site" 4 "$nginx" 9)" "$(vcell "$base" "$site" 5 "$db" 9)" "$(vcell "$base" "$site" 6 "$drupal" 0)"
+    fi
+  done <<< "$(versions_rows)"
 }
 
 cmd_migrate() { # lift one site out of an existing (multi)site onto this host
