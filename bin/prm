@@ -6,7 +6,9 @@
 #   prm ls
 #   prm rm <site>                       delete a site: containers, volumes, files, edge route
 #   prm all [--type T[,T...]] <command> [args]   run a site command against every site (or every site of a type)
-#   prm update [--no-cache]             security updates: pull every image, rebuild php, restart what was running
+#   prm update [--no-cache] [--no-drupals]   security updates: pull every image, rebuild php, restart what was
+#                                       running; if all of that worked, update-drupals --site <the running Drupal sites>
+#                                       (--no-drupals: don't); then the version table, what changed colored green
 #   prm update-drupals [--site a,b] [--skip c] [--no-composer] [--dry-run]   every Drupal site: composer install,
 #                                       clear css/js/php caches, deploy (updatealldrupals, run in the prm/cli image)
 #   prm versions                        what every site is running: php/python, nginx, Drupal core, and the edge's caddy
@@ -422,7 +424,8 @@ cmd_all() { # run one site command against every site, without stopping at the f
 # the containers - but only if the site was running; a site you stopped stays stopped.
 # Runs as an `if` condition (errexit is off), hence the explicit `|| return 1`s.
 # $built is cmd_update's: the PHP versions already rebuilt in this run, so that
-# twenty sites on 8.4 compile the image once, not twenty times.
+# twenty sites on 8.4 compile the image once, not twenty times. $stopped is cmd_update's too:
+# the sites that weren't running, which its update-drupals step then leaves out.
 refresh_site() {
   local site="$1" env version running; shift
   env="$(site_env "$site")"
@@ -447,6 +450,7 @@ refresh_site() {
   if [ -n "$running" ]; then
     dc "$site" up -d --wait --wait-timeout 300 --remove-orphans || return 1   # recreates only what changed
   else
+    stopped="$stopped${stopped:+,}$site"
     info "$site is not running: its images are refreshed and 'prm $site up' will use them"
   fi
 }
@@ -464,14 +468,20 @@ refresh_monitor() { # optional: only when it has been set up
   monitor_dc pull || return 1
   if monitor_running; then monitor_dc up -d --wait || return 1; fi
 }
-cmd_update() { # security updates: refresh every image, rebuild php, restart what was running, then prove it
-  local nocache=() site built=" " rc=0 failed=""
-  case "${1:-}" in
-    "") ;;
-    --no-cache) nocache=(--no-cache);;   # also re-runs the Dockerfile's apt-get upgrade
-    *) die "usage: prm update [--no-cache]";;
-  esac
+cmd_update() { # security updates: refresh every image, rebuild php, restart what was running,
+  # then update-drupals on the running Drupal sites, then prove it
+  local nocache=() drupals=1 site built=" " stopped="" rc=0 failed="" before="" sites
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --no-cache) nocache=(--no-cache);;   # also re-runs the Dockerfile's apt-get upgrade
+      --no-drupals) drupals=0;;
+      *) die "usage: prm update [--no-cache] [--no-drupals]";;
+    esac
+    shift
+  done
   ensure_network
+  # a baseline for the closing table, so what this run changed stands out (only worth the docker execs on a terminal)
+  if use_color; then before="$(versions_rows)"; fi
   if refresh_edge; then :; else rc=1; failed="$failed edge"; fi
   if refresh_monitor; then :; else rc=1; failed="$failed monitor"; fi
   if docker image inspect "$CLI_IMAGE" >/dev/null 2>&1; then   # only once `update-drupals` has built it
@@ -483,10 +493,34 @@ cmd_update() { # security updates: refresh every image, rebuild php, restart wha
     info "--- $site ---"
     if refresh_site "$site" ${nocache[@]+"${nocache[@]}"}; then :; else rc=1; failed="$failed $site"; fi
   done
+  if [ $drupals = 1 ]; then
+    if [ $rc != 0 ]; then
+      info "skipping update-drupals: fix the failures above, then 'prm update-drupals'"
+    elif sites="$(running_drupals "$stopped")" && [ -n "$sites" ]; then
+      # its own prm/cli container, told exactly which sites: a stopped one stays stopped (its
+      # deploy would start it). A subshell, so its die can't skip the versions table.
+      info "--- update-drupals: $sites ---"
+      if (cmd_update_drupals --site "$sites"); then :; else rc=1; failed="$failed update-drupals"; fi
+    else
+      info "no running Drupal site: skipping update-drupals"
+    fi
+  fi
   [ -n "$failed" ] && info "failed:$failed"
   info "--- versions now running ---"
-  cmd_versions
+  cmd_versions "$before"
   return $rc
+}
+
+# running_drupals <stopped,sites>: the drupal/headless sites (updatealldrupals' default
+# site_types) not in that list, comma-separated for its --site. Empty: nothing for it to do,
+# so prm/cli isn't even built.
+running_drupals() {
+  local site list=""
+  for site in $(site_names); do
+    case ",$1," in *",$site,"*) continue;; esac
+    case "$(envget "$(site_env "$site")" APP_TYPE generic)" in drupal|headless) list="$list${list:+,}$site";; esac
+  done
+  printf '%s' "$list"
 }
 
 # build_cli [docker build args...]: the prm/cli image (images/cli), once; `prm update` rebuilds it
@@ -515,12 +549,13 @@ cmd_update_drupals() {
     "${mounts[@]}" -w "$ROOT" "$CLI_IMAGE" updateme "$@"
 }
 
-cmd_versions() { # read from the live containers, not from config: proof of what is actually patched
-  local site env type dir runtime nginx drupal
-  printf '%-20s %-9s %-16s %-9s %s\n' SITE TYPE RUNTIME NGINX DRUPAL
+# versions_rows: one "site|type|runtime|nginx|db|drupal" line per site, read from the live containers
+# (not from config: proof of what is actually patched), plus an "(edge)|caddy|<version>" line.
+versions_rows() {
+  local site env type dir runtime nginx db drupal caddy
   for site in $(site_names); do
     env="$(site_env "$site")"; type="$(envget "$env" APP_TYPE generic)"; dir="$(envget "$env" SITE_DIR)"
-    runtime=-; nginx=-; drupal=-
+    runtime=-; nginx=-; db=-; drupal=-
     if is_python "$site"; then
       runtime="$(dc "$site" exec -T app python -c 'import platform; print("python", platform.python_version())' 2>/dev/null)" \
         || runtime="(not running)"
@@ -529,16 +564,57 @@ cmd_versions() { # read from the live containers, not from config: proof of what
       [ -n "$nginx" ] || nginx="(down)"
       if ! is_static "$site"; then
         runtime="$(dc "$site" exec -T php php -r 'echo "php ", PHP_VERSION;' 2>/dev/null)" || runtime="(not running)"
+        # "mariadbd  Ver 11.8.9-MariaDB-ubu2404 for ..." -> 11.8.9: the server binary, no credentials needed
+        db="$(dc "$site" exec -T db mariadbd --version 2>/dev/null | sed -n 's/.* Ver \([^ ]*\).*/\1/p' | sed 's/-MariaDB.*//')" || db=""
+        [ -n "$db" ] || db="(down)"
       fi
     fi
     # Drupal core as installed on disk; php only loads it after `prm <site> deploy` restarts it
     drupal="$(sed -n "s/.*const VERSION = '\([^']*\)'.*/\1/p" "$dir/app/$(envget "$env" DOCROOT public)/core/lib/Drupal.php" 2>/dev/null | head -n1)" || drupal=""
-    printf '%-20s %-9s %-16s %-9s %s\n' "$site" "$type" "$runtime" "$nginx" "${drupal:--}"
+    printf '%s|%s|%s|%s|%s|%s\n' "$site" "$type" "$runtime" "$nginx" "$db" "${drupal:--}"
   done
   if [ -f "$EDGE_DIR/.env" ]; then
-    local caddy; caddy="$(edge_dc exec -T caddy caddy version 2>/dev/null)" || caddy="(not running)"
-    printf '%-20s %-9s %s\n' "(edge)" caddy "${caddy%% *}"
+    caddy="$(edge_dc exec -T caddy caddy version 2>/dev/null)" || caddy="(not running)"
+    printf '(edge)|caddy|%s\n' "${caddy%% *}"
   fi
+}
+
+use_color() { [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; }
+
+is_prerelease() { printf '%s' "$1" | grep -qiE 'alpha|beta|rc|dev|preview|snapshot'; }
+
+# vcell <baseline> <site> <field#> <value> <width>: the value padded to width, colored if it differs
+# from the baseline's: green = a new stable version, yellow = a new pre-release, red = it ran before
+# and doesn't now. Going from "-" or "(not running)" to a version is a start, not an update: no color.
+vcell() {
+  local new="$4" old="" cell code=""
+  cell="$(printf "%-${5}s" "$new")"
+  [ -n "$1" ] && old="$(printf '%s\n' "$1" | awk -F'|' -v s="$2" -v c="$3" '$1 == s { print $c; exit }')"
+  if [ -n "$old" ] && [ "$old" != "$new" ]; then
+    if [[ "$new" == "("* ]]; then
+      [[ "$old" == "("* || "$old" == - ]] || code=31
+    elif [[ "$old" != "("* && "$old" != - && "$new" != - ]]; then
+      if is_prerelease "$new"; then code=33; else code=32; fi
+    fi
+  fi
+  if [ -n "$code" ]; then printf '\033[%sm%s\033[0m' "$code" "$cell"; else printf '%s' "$cell"; fi
+}
+
+# cmd_versions [baseline]: the version table. `prm update` passes the versions_rows it took before
+# updating, so what changed is colored (on a terminal, unless NO_COLOR is set).
+cmd_versions() {
+  local base="${1:-}" site type runtime nginx db drupal
+  use_color || base=""
+  printf '%-20s %-9s %-16s %-9s %-9s %s\n' SITE TYPE RUNTIME NGINX DB DRUPAL
+  while IFS='|' read -r site type runtime nginx db drupal; do
+    [ -n "$site" ] || continue
+    if [ "$site" = "(edge)" ]; then
+      printf '%-20s %-9s %s\n' "$site" "$type" "$(vcell "$base" "$site" 3 "$runtime" 0)"
+    else
+      printf '%-20s %-9s %s %s %s %s\n' "$site" "$type" "$(vcell "$base" "$site" 3 "$runtime" 16)" \
+        "$(vcell "$base" "$site" 4 "$nginx" 9)" "$(vcell "$base" "$site" 5 "$db" 9)" "$(vcell "$base" "$site" 6 "$drupal" 0)"
+    fi
+  done <<< "$(versions_rows)"
 }
 
 cmd_migrate() { # lift one site out of an existing (multi)site onto this host

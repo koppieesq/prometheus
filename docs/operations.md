@@ -111,8 +111,8 @@ When advisories land for PHP, nginx, OpenSSL, Caddy or Drupal core, this is the 
 ```sh
 bin/prm versions               # before: what is actually running
 bin/prm all backup             # cheap insurance; MariaDB may be recreated too
-bin/prm update                 # every image, every site, plus the edge
-# Drupal core is code, not an image: see "Drupal core" below
+bin/prm update                 # every image, every site, plus the edge; then update-drupals
+# a new Drupal core is a composer.lock change first: see "Drupal core" below
 ```
 
 `prm update` does this, site by site:
@@ -131,18 +131,31 @@ that was **stopped stays stopped**: its images are refreshed and its next `prm <
 The PHP image is compiled once per `PHP_VERSION`, not once per site. Recreating a container is a
 restart of a few seconds. The edge's restart is a sub-second blip for every site.
 
+If all of that succeeded, it then runs [`prm update-drupals`](#drupal-core) in its own `prm/cli`
+container, with `--site` set to the Drupal (`drupal`/`headless`) sites that are running. Stopped
+sites are left out, because a deploy would start them. If anything failed, it skips this step and
+says so. Fix the failures, then run `prm update-drupals` yourself. `--no-drupals` turns the step off.
+
 It finishes by running `prm versions`, which reads each version from the live containers, so you
-can prove the fleet is patched rather than assume it:
+can prove the fleet is patched rather than assume it. DB is the MariaDB server version (`(down)` if
+the db container isn't running; static and python sites have none):
 
 ```
 ==> --- versions now running ---
-SITE                 TYPE      RUNTIME          NGINX     DRUPAL
-blog                 drupal    php 8.4.28       1.30.7    11.4.13
-shop                 generic   php 8.4.28       1.30.7    -
-brochure             static    -                1.30.7    -
-bot                  python    python 3.12.12   -         -
+SITE                 TYPE      RUNTIME          NGINX     DB        DRUPAL
+blog                 drupal    php 8.4.28       1.30.7    11.8.9    11.4.13
+shop                 generic   php 8.4.28       1.30.7    11.8.9    -
+brochure             static    -                1.30.7    -         -
+bot                  python    python 3.12.12   -         -         -
 (edge)               caddy     v2.11.8
 ```
+
+On a terminal, `prm update` colors what this run changed: it reads the same versions before it
+starts and compares. **Green** is a new stable version, **yellow** a new pre-release (`rc`, `beta`,
+`alpha`, `dev`), and **red** a container that was running before and isn't now. A site you started
+during the run (`(not running)` to a version) isn't colored, because that isn't an update. Set
+`NO_COLOR=1`, or pipe the output, to get plain text. The plain `prm versions` command is never
+colored.
 
 `prm update` keeps going when a site fails (a pull, a build, or a container that never becomes
 healthy), lists the failures at the end, and exits non-zero. Check those sites before you call the
@@ -184,7 +197,9 @@ Then change the version:
 
 ### Drupal core
 
-Core is in each site's `composer.lock`, not in an image, so `prm update` does not touch it.
+Core is in each site's `composer.lock`, not in an image. `prm update` ends with `update-drupals`,
+which runs `composer install`, so it installs what each lock pins and never moves core to a new
+version. To get a new core, change the lock first.
 `prm versions` shows each site's core version (read from `core/lib/Drupal.php`).
 
 **The site's code is a git clone (the normal case).** Update the lock where you develop, then
@@ -223,7 +238,8 @@ caches in the uploads, runs `prm <site> deploy`, then turns maintenance mode off
 carries on past a failed site and names the failures at the end. It is
 [updatealldrupals](https://github.com/koppieesq/updatealldrupals), a Robo (PHP) tool, run in the
 `prm/cli` image (`images/cli`), so the host still needs only Docker. The image is built the first
-time and rebuilt by `prm update`. To change what it does on this host, write `update-drupals.yml` at
+time and rebuilt by `prm update`, which also runs it on the running Drupal sites once every image
+is updated (see above). To change what it does on this host, write `update-drupals.yml` at
 the top of the checkout (not committed) with any keys from the tool's
 [robo.yml](https://github.com/koppieesq/updatealldrupals/blob/main/robo.yml), e.g.:
 

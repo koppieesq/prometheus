@@ -390,8 +390,10 @@ prm demo <name>                     throwaway Drupal site on <name>.localhost
 prm ls
 prm rm <site>                       delete a site: containers, volumes, files, edge route
 prm all [--type T[,T...]] <command> [args]   run a site command against every site (of those types)
-prm update [--no-cache]             security updates: pull every image (php, nginx, mariadb, caddy...),
-                                    rebuild php, recreate what was running, then `prm versions`
+prm update [--no-cache] [--no-drupals]   security updates: pull every image (php, nginx, mariadb,
+                                    caddy...), rebuild php, recreate what was running; if all of that
+                                    worked, update-drupals on the running Drupal sites; then
+                                    `prm versions` (what changed is colored: green = new stable version)
 prm update-drupals [--site a,b] [--skip c] [--no-composer] [--dry-run]
                                     every Drupal site: composer install, clear css/js/php caches, deploy
                                     (updatealldrupals, run in a container; see docs/operations.md)
@@ -436,8 +438,9 @@ docs/                  architecture, sizing, operations, monitoring, local dev, 
 - Security headers and HSTS are set at the edge, one place for every site.
 - `prm monitor` never mounts the Docker socket into Uptime Kuma. A proxy on a private network answers its
   read-only container queries and refuses everything else ([docs/monitoring.md](docs/monitoring.md)).
-- Patching is `prm update` (every image, every site, the edge) and `prm versions` to prove it. Drupal
-  core is code, so it is a `composer update` + `deploy`. Runbook: [docs/operations.md](docs/operations.md#security-updates-the-routine).
+- Patching is `prm update` (every image, every site, the edge, then `update-drupals` on the running
+  Drupal sites) and `prm versions` to prove it. A new Drupal core is a `composer update` of the lock
+  first. Runbook: [docs/operations.md](docs/operations.md#security-updates-the-routine).
 
 ## License
 
