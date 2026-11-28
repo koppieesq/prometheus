@@ -15,6 +15,9 @@ RUN apt-get update \
 
 COPY --from=docker:cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker:cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
+# compose builds a site's missing image (e.g. prm/php-tools on first use) through buildx; without
+# it the classic builder runs and fails on BuildKit-only syntax (images/php: ADD --chmod)
+COPY --from=docker:cli /usr/local/libexec/docker/cli-plugins/docker-buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
 COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer
 
 WORKDIR /opt/prm-cli

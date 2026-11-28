@@ -38,8 +38,8 @@ The rewrite is a contained v0.2 milestone, not a prerequisite for shipping. Cont
 `cli/` (Robo) in parallel; bash remains the reference until parity is demonstrated.
 
 **First use (`prm update-drupals`).** The container half of decision 2 now exists as `images/cli`
-(`prm/cli`): PHP, Composer, the docker CLI and compose plugin, plus Robo tools installed with Composer
-(today, [updatealldrupals](https://github.com/koppieesq/updatealldrupals)). bash `prm` stays the
+(`prm/cli`): PHP, Composer, the docker CLI with its compose and buildx plugins (compose builds a
+missing site image through buildx), plus Robo tools installed with Composer (today, [updatealldrupals](https://github.com/koppieesq/updatealldrupals)). bash `prm` stays the
 entry point. It runs the container as the calling user, in the socket's group, with the checkout
 mounted at its host path (site.env holds host paths, and the daemon resolves bind mounts on the
 host). The tool then drives the sites through that same `bin/prm`. When the CLI itself moves to
