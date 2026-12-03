@@ -382,6 +382,11 @@ the edge. `prm monitor sync` then adds every site to it: a group per site with a
 container check for each of its containers, which is down when the container stops or is unhealthy. Run it again
 after adding a site; it only adds what is missing. Setup and examples: [docs/monitoring.md](docs/monitoring.md).
 
+`prm stats up` runs [Beszel](https://beszel.dev) on `STATS_DOMAIN` (`stats/.env`): CPU, memory, disk and network
+for the host and for every container, with history and alerts. It creates the admin account and connects the host
+itself; containers need no setup, and new sites show up on their own. `prm stats join` prints what another host
+needs to report to the same dashboard. See [docs/stats.md](docs/stats.md).
+
 ## Commands
 
 ```
@@ -406,6 +411,8 @@ prm route <site> <path>... --on <host-site>   serve <path>/* of another site's h
 prm edge up|down|reload|logs|ps|restart|pull
 prm monitor up|down|logs|ps|restart|pull   Uptime Kuma on MONITOR_DOMAIN: uptime and container health per site
 prm monitor sync [--dry-run]         add every site to Kuma: a group per site, its URL and each container
+prm stats up|down|logs|ps|restart|pull   Beszel on STATS_DOMAIN: resource usage of the host and every container
+prm stats join                      what another host needs to report to this host's Beszel
 prm <site> up|down|restart|ps|logs|stats|deploy|sh
 prm <site> backup | restore <db-file.sql.gz>
 prm <site> composer|drush|npm|npx ...  composer/npm run as app/'s owner, drush as www-data
@@ -419,13 +426,14 @@ prm <site> run <command...>          python sites: a one-off command in the app'
 bin/prm               the CLI (bash, no dependencies beyond docker + openssl)
 edge/                  shared Caddy proxy (one per host); sites/<name>.caddy generated per site
 monitor/               optional Uptime Kuma (one per host) and its read-only Docker socket proxy
+stats/                 optional Beszel hub and agent (resource usage) and their read-only Docker socket proxy
 stack/                 the per-site compose file, nginx/mariadb config, hardening overlay
 images/php/            php-fpm image (runtime) + tools image (composer, git)
 images/python/         python image for --type python (requirements.txt baked in; code mounted)
 scripts/               VPS bootstrap, systemd backup timer
 examples/              hello (smoke test), static, python, drupal, headless-spa (Rail Baron shape)
 sites/                 per-site state: app/, files/, secrets/, backups/, site.env (gitignored)
-docs/                  architecture, sizing, operations, monitoring, local dev, trying it on macOS; logo.svg
+docs/                  architecture, sizing, operations, monitoring, stats, local dev, trying it on macOS; logo.svg
 ```
 
 ## Security notes
@@ -439,6 +447,8 @@ docs/                  architecture, sizing, operations, monitoring, local dev, 
 - Security headers and HSTS are set at the edge, one place for every site.
 - `prm monitor` never mounts the Docker socket into Uptime Kuma. A proxy on a private network answers its
   read-only container queries and refuses everything else ([docs/monitoring.md](docs/monitoring.md)).
+  `prm stats` does the same for the Beszel agent; it and the hub publish loopback-only ports for that agent,
+  which shares the host's network ([docs/stats.md](docs/stats.md)).
 - Patching is `prm update` (every image, every site, the edge, then `update-drupals` on the running
   Drupal sites) and `prm versions` to prove it. A new Drupal core is a `composer update` of the lock
   first. Runbook: [docs/operations.md](docs/operations.md#security-updates-the-routine).

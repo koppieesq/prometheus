@@ -24,7 +24,8 @@ A python site's backup is `backups/data-<ts>.tar.gz`: its `data/` directory. `ap
 **Backups on the same disk are not backups.** Set `PRM_BACKUP_HOOK` to a script that receives
 `<site> <backups-dir>` and pushes offsite (restic, rclone, rsync). Test a restore on a scratch site.
 Also back up `sites/<name>/secrets/` and the Caddy `caddy_data` volume (or accept re-issuing certs), and, if you
-run `prm monitor`, the `prm-monitor_kuma_data` volume (or accept setting the monitors up again).
+run `prm monitor`, the `prm-monitor_kuma_data` volume (or accept setting the monitors up again), and if you run
+`prm stats`, the `prm-stats_hub_data` volume (or accept losing the history).
 
 ## Deploy
 

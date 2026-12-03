@@ -19,6 +19,9 @@
 #   prm edge up|down|reload|logs|ps|restart|pull
 #   prm monitor up|down|logs|ps|restart|pull   Uptime Kuma on MONITOR_DOMAIN (monitor/.env), watching the containers
 #   prm monitor sync [--dry-run]       add every site to Kuma: a group per site, its URL and each of its containers
+#   prm stats up|down|logs|ps|restart|pull   Beszel on STATS_DOMAIN (stats/.env): CPU, memory, disk, network of the
+#                                       host and every container; up creates the admin and connects this host
+#   prm stats join                      what another host needs in its stats/.env to report to this hub
 #   prm <site> up|down|restart|ps|logs|deploy|backup|restore <file>|sh|exec|compose ...
 #   prm <site> composer|drush|npm|npx ...
 #   prm <site> run <command...>         python sites: a one-off command in the app's image, e.g. a data import
@@ -35,6 +38,9 @@ PYTHON_HARDENED="$ROOT/stack/compose.python.hardened.yaml"
 EDGE_DIR="$ROOT/edge"
 MONITOR_DIR="$ROOT/monitor"
 MONITOR_ROUTE="$EDGE_DIR/sites/_monitor.caddy"   # the leading _ keeps it out of the site-name space
+STATS_DIR="$ROOT/stats"
+STATS_ROUTE="$EDGE_DIR/sites/_stats.caddy"
+STATS_HUB=http://prm-stats:8090                  # the hub, from a container on the edge network
 CLI_DIR="$ROOT/images/cli"
 CLI_IMAGE=prm/cli                   # PHP tools run in a container (ADR 0001): images/cli
 DEMO_PASS="${PRM_DEMO_PASS:-admin}" # `prm demo` only; never used by a real site
@@ -136,6 +142,20 @@ ensure_db() { # drush and deploy both talk to the database; starting it is not t
 edge_dc() { docker compose -p prm-edge --env-file "$EDGE_DIR/.env" -f "$EDGE_DIR/compose.yaml" "$@"; }
 monitor_dc() { docker compose -p prm-monitor --env-file "$MONITOR_DIR/.env" -f "$MONITOR_DIR/compose.yaml" "$@"; }
 monitor_running() { [ -n "$(docker ps -q --filter label=com.docker.compose.project=prm-monitor --filter status=running)" ]; }
+stats_dc() { # the hub runs unless this host reports to another host's hub (STATS_HUB_URL)
+  local hub_url profiles=hub
+  hub_url="$(envget "$STATS_DIR/.env" STATS_HUB_URL)"
+  [ -z "$hub_url" ] || profiles=""
+  STATS_AGENT_HUB_URL="${hub_url:-http://127.0.0.1:$(envget "$STATS_DIR/.env" STATS_PORT 8090)}" COMPOSE_PROFILES="$profiles" \
+    docker compose -p prm-stats --env-file "$STATS_DIR/.env" -f "$STATS_DIR/compose.yaml" "$@"
+}
+stats_running() { [ -n "$(docker ps -q --filter label=com.docker.compose.project=prm-stats --filter status=running)" ]; }
+# stats_api: one request to the hub, as a curl config on stdin, so neither the admin password nor the session token
+# is ever on a command line; prints the response body and fails on an HTTP error. Runs in a throwaway container on
+# the edge network: the hub's image has no shell, and the host needs no curl.
+stats_api() { docker run --rm -i --network "$(edge_network)" curlimages/curl:latest -sS --fail-with-body -K -; }
+curl_str() { local s="${1//\\/\\\\}"; s="${s//\"/\\\"}"; printf '"%s"' "$s"; }   # a quoted string, for JSON and curl configs alike
+json_field() { sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p"; }   # a string field of a flat JSON answer
 edge_running() { [ -n "$(docker ps -q --filter label=com.docker.compose.project=prm-edge --filter status=running)" ]; }
 
 edge_reload_if_up() { # a site can be created before the edge runs, e.g. while another server holds 80/443
@@ -469,6 +489,13 @@ refresh_monitor() { # optional: only when it has been set up
   monitor_dc pull || return 1
   if monitor_running; then monitor_dc up -d --wait || return 1; fi
 }
+
+refresh_stats() { # optional: only when it has been set up
+  [ -f "$STATS_DIR/.env" ] || return 0
+  info "--- stats ---"
+  stats_dc pull || return 1
+  if stats_running; then stats_dc up -d --wait || return 1; fi
+}
 cmd_update() { # security updates: refresh every image, rebuild php, restart what was running,
   # then update-drupals on the running Drupal sites, then prove it
   local nocache=() drupals=1 site built=" " stopped="" rc=0 failed="" before="" sites
@@ -485,6 +512,7 @@ cmd_update() { # security updates: refresh every image, rebuild php, restart wha
   if use_color; then before="$(versions_rows)"; fi
   if refresh_edge; then :; else rc=1; failed="$failed edge"; fi
   if refresh_monitor; then :; else rc=1; failed="$failed monitor"; fi
+  if refresh_stats; then :; else rc=1; failed="$failed stats"; fi
   if docker image inspect "$CLI_IMAGE" >/dev/null 2>&1; then   # only once `update-drupals` has built it
     info "--- $CLI_IMAGE ---"
     if build_cli --rebuild; then :; else rc=1; failed="$failed $CLI_IMAGE"; fi
@@ -1055,6 +1083,99 @@ EOF
   esac
 }
 
+cmd_stats_connect() { # log in to the hub as its admin; read its public key and a permanent registration token into stats/.env
+  local env="$STATS_DIR/.env" email pass auth jwt key state token
+  email="$(envget "$env" STATS_ADMIN_EMAIL)"; pass="$(envget "$env" STATS_ADMIN_PASSWORD)"
+  auth="$(printf 'url = "%s/api/collections/users/auth-with-password"\nheader = "Content-Type: application/json"\ndata = %s\n' \
+    "$STATS_HUB" "$(curl_str "{\"identity\":$(curl_str "$email"),\"password\":$(curl_str "$pass")}")" | stats_api)" \
+    || die "could not log in to the hub as $email. If you changed that account's password in the dashboard, put it in STATS_ADMIN_PASSWORD in $env"
+  jwt="$(json_field token <<<"$auth")"
+  [ -n "$jwt" ] || die "the hub's login answered without a token: $auth"
+  key="$(printf 'url = "%s/api/beszel/info"\nheader = "Authorization: %s"\n' "$STATS_HUB" "$jwt" | stats_api | json_field key)"
+  [ -n "$key" ] || die "the hub did not tell its public key"
+  # a permanent universal token: any agent presenting it (and the key) registers itself as a new system, and an
+  # agent stays bound to its machine's fingerprint after that. Reuse one already made in the dashboard.
+  state="$(printf 'url = "%s/api/beszel/universal-token"\nheader = "Authorization: %s"\nheader = "Content-Type: application/json"\ndata = "{}"\n' \
+    "$STATS_HUB" "$jwt" | stats_api)"
+  if [[ "$state" == *'"permanent":true'* ]]; then
+    token="$(json_field token <<<"$state")"
+  else
+    token="$(printf 'url = "%s/api/beszel/universal-token"\nheader = "Authorization: %s"\nheader = "Content-Type: application/json"\ndata = "{\\"enable\\":1,\\"permanent\\":1}"\n' \
+      "$STATS_HUB" "$jwt" | stats_api | json_field token)"
+  fi
+  [ -n "$token" ] || die "the hub did not hand out a registration token"
+  envset "$env" STATS_KEY "\"$key\""
+  envset "$env" STATS_TOKEN "$token"
+  chmod 600 "$env"
+  info "the hub's key and registration token are in $env"
+}
+
+cmd_stats_join() { # what another host needs to report to this host's hub
+  local env="$STATS_DIR/.env" domain key token
+  [ -z "$(envget "$env" STATS_HUB_URL)" ] || die "this host reports to another host's hub (STATS_HUB_URL): run prm stats join there"
+  domain="$(envget "$env" STATS_DOMAIN)"; key="$(envget "$env" STATS_KEY)"; token="$(envget "$env" STATS_TOKEN)"
+  [ -n "$key" ] && [ -n "$token" ] || die "no hub here yet: prm stats up"
+  info "the token lets a machine add itself to the dashboard: hand it over like a password"
+  cat <<EOF
+# Another host running prm: put these three lines in its stats/.env, then run prm stats up there.
+STATS_HUB_URL=https://$domain
+STATS_KEY="$key"
+STATS_TOKEN=$token
+
+# Any other Linux host with Docker (this agent reads the Docker socket directly):
+docker run -d --name beszel-agent --network host --restart unless-stopped \\
+  -v /var/run/docker.sock:/var/run/docker.sock:ro -v beszel_agent_data:/var/lib/beszel-agent \\
+  -e HUB_URL=https://$domain -e KEY="$key" -e TOKEN=$token -e DISABLE_SSH=true \\
+  henrygd/beszel-agent:latest
+EOF
+}
+
+cmd_stats() { # Beszel behind the edge: resource usage of the host and of every container, no per-container setup
+  local sub="${1:-}" env="$STATS_DIR/.env" domain hub_url; shift || true
+  [ -f "$env" ] || die "create $env first (cp stats/.env.example stats/.env)"
+  domain="$(envget "$env" STATS_DOMAIN)"; hub_url="$(envget "$env" STATS_HUB_URL)"
+  ensure_network
+  case "$sub" in
+    up)
+      if [ -n "$hub_url" ]; then   # this host only reports, to another host's hub
+        [ -n "$(envget "$env" STATS_KEY)" ] && [ -n "$(envget "$env" STATS_TOKEN)" ] \
+          || die "STATS_HUB_URL is set, so this host reports to that hub: also set STATS_KEY and STATS_TOKEN (run prm stats join on the hub's host)"
+        stats_dc up -d --wait "$@"
+        info "this host's agent reports to $hub_url; it shows up there, with its containers, within a minute"
+        return 0
+      fi
+      [[ "$domain" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ && "$domain" == *.* ]] \
+        || die "set STATS_DOMAIN in $env to the dashboard's hostname, e.g. stats.example.com"
+      [ "$domain" != stats.example.com ] || die "STATS_DOMAIN is still the example; set it in $env"
+      # the hub creates its admin from these on its first start, so nobody can claim the account before you
+      [ -n "$(envget "$env" STATS_ADMIN_EMAIL)" ] || envset "$env" STATS_ADMIN_EMAIL "admin@$domain"
+      [ -n "$(envget "$env" STATS_ADMIN_PASSWORD)" ] || envset "$env" STATS_ADMIN_PASSWORD "$(random_secret)"
+      chmod 600 "$env"
+      stats_dc up -d --wait hub
+      cat > "$STATS_ROUTE" <<EOF
+# Written by 'prm stats up' from STATS_DOMAIN in stats/.env. Deleted by 'prm stats down'.
+$domain {
+	import common
+	reverse_proxy prm-stats:8090
+}
+EOF
+      edge_reload_if_up
+      if [ -z "$(envget "$env" STATS_KEY)" ] || [ -z "$(envget "$env" STATS_TOKEN)" ]; then cmd_stats_connect; fi
+      stats_dc up -d --wait "$@"
+      info "Beszel: https://$domain/ - log in as $(envget "$env" STATS_ADMIN_EMAIL), password: STATS_ADMIN_PASSWORD in $env"
+      info "this host and each of its containers show up within a minute. Another host: prm stats join"
+      ;;
+    down)
+      rm -f "$STATS_ROUTE"
+      edge_reload_if_up
+      stats_dc down --remove-orphans "$@"
+      ;;
+    join) cmd_stats_join;;
+    logs|ps|restart|pull) stats_dc "$sub" "$@";;
+    *) die "usage: prm stats up|down|join|logs|ps|restart|pull";;
+  esac
+}
+
 cmd_backup() {
   local site="$1" env dir ts keep kind
   env="$(site_env "$site")"; dir="$(envget "$env" SITE_DIR)"
@@ -1187,5 +1308,6 @@ case "${1:-}" in
   rm)   shift; cmd_rm "$@";;
   edge) shift; cmd_edge "$@";;
   monitor) shift; cmd_monitor "$@";;
+  stats) shift; cmd_stats "$@";;
   *)    site="$1"; shift; cmd_site "$site" "$@";;
 esac

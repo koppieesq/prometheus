@@ -1,0 +1,95 @@
+# Beszel: resource usage (CPU, memory, disk, network) of the host and of every container. Optional, one per host.
+#
+#   cp stats/.env.example stats/.env && $EDITOR stats/.env   # STATS_DOMAIN
+#   prm stats up      (starts the hub, creates its admin account, connects this host's agent, writes the edge route)
+#   prm stats join    (prints what another host needs to report to this hub)
+#   prm stats down    (stops it and removes the route; its data volume stays)
+#
+# There is nothing to wire up per container: the agent lists every container through the Docker API and reports
+# each one's CPU, memory and network, so a new site shows up on its own.
+#
+# The agent reads the Docker API through a socket proxy that allows only read-only queries, never the Docker
+# socket itself: whoever holds the socket controls the host. The agent needs the host's network namespace to see
+# its network interfaces, so the proxy and the hub publish loopback-only ports for it (127.0.0.1, unreachable from
+# outside the host and from containers on bridge networks).
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+services:
+  hub:
+    image: henrygd/beszel:latest
+    profiles: [hub] # not started on a host whose agent reports to another host's hub (STATS_HUB_URL)
+    restart: unless-stopped
+    logging: *logging
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      APP_URL: https://${STATS_DOMAIN:-stats.example.com}
+      # the admin account, created on the first start only; prm stats up generates these into stats/.env
+      USER_EMAIL: ${STATS_ADMIN_EMAIL:-}
+      USER_PASSWORD: ${STATS_ADMIN_PASSWORD:-}
+      DISABLE_SSH: "true" # agents connect to the hub (WebSocket); the hub never dials out to them
+      CONTAINER_DETAILS: ${STATS_CONTAINER_DETAILS:-true} # container logs and inspect in the UI
+      HEARTBEAT_URL: ${STATS_HEARTBEAT_URL:-} # a dead man's switch to ping, so a dead host raises an alarm elsewhere
+    volumes:
+      - hub_data:/beszel_data # history, accounts, the hub's key: back this up
+    ports:
+      - "127.0.0.1:${STATS_PORT:-8090}:8090" # loopback only: for this host's agent; visitors come through the edge
+    networks:
+      edge:
+        aliases: [prm-stats] # what the edge route proxies to; no site's alias (<site>-web) can clash with it
+    mem_limit: ${STATS_MEM_LIMIT:-256m}
+    healthcheck:
+      test: ["CMD", "/beszel", "health", "--url", "http://localhost:8090"]
+      interval: 60s
+      timeout: 5s
+      start_period: 30s
+      start_interval: 2s
+
+  agent:
+    image: henrygd/beszel-agent:latest
+    restart: unless-stopped
+    logging: *logging
+    security_opt: ["no-new-privileges:true"]
+    network_mode: host # to read the host's network interfaces; it publishes nothing (DISABLE_SSH)
+    environment:
+      HUB_URL: ${STATS_AGENT_HUB_URL:-http://127.0.0.1:8090} # set by prm: this host's hub, or STATS_HUB_URL
+      KEY: ${STATS_KEY:-}     # the hub's public key; prm stats up reads it from the hub
+      TOKEN: ${STATS_TOKEN:-} # the hub's registration token; the agent's system is created on first connect
+      DOCKER_HOST: tcp://127.0.0.1:${STATS_DOCKER_PORT:-2377}
+      DISABLE_SSH: "true"
+      SYSTEM_NAME: ${STATS_SYSTEM_NAME:-} # defaults to the host's hostname
+    volumes:
+      - agent_data:/var/lib/beszel-agent
+    mem_limit: 64m
+    depends_on: [docker-api]
+
+  docker-api:
+    image: tecnativa/docker-socket-proxy:latest
+    restart: unless-stopped
+    logging: *logging
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: [/run, /tmp]
+    environment:
+      CONTAINERS: 1 # list, inspect, stats and logs of containers
+      INFO: 1       # host info: the Docker version and storage driver shown with the host
+      IMAGES: 1     # image digests, to flag containers whose image has an update
+      POST: 0       # no starting, stopping, creating or exec'ing anything
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    ports:
+      - "127.0.0.1:${STATS_DOCKER_PORT:-2377}:2375" # loopback only: for the agent, which shares the host's network
+    networks: [docker-api]
+    mem_limit: 64m
+
+volumes:
+  hub_data:
+  agent_data:
+
+networks:
+  edge:
+    name: ${EDGE_NETWORK:-edge}
+    external: true
+  docker-api: {} # the proxy alone; not internal, because Docker does not publish ports from an internal network
