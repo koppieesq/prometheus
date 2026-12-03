@@ -24,6 +24,10 @@ jobs:
         run: ACME_EMAIL=ci@example.com docker compose -f edge/compose.yaml config -q
       - name: compose config (monitor)
         run: docker compose -f monitor/compose.yaml config -q
+      - name: compose config (stats)
+        run: |
+          docker compose -f stats/compose.yaml config -q
+          docker compose -f stats/compose.yaml --profile hub config -q
 
   smoke:
     runs-on: ubuntu-latest
@@ -192,3 +196,65 @@ jobs:
       - name: logs on failure
         if: failure()
         run: bin/prm monitor logs --tail 100
+
+  stats:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: a site to watch
+        run: |
+          bin/prm new s1 s1.example.com --type static --example static
+          bin/prm s1 up --wait
+      - name: up creates the admin, reads the key and token, and writes the edge route
+        run: |
+          echo STATS_DOMAIN=stats.ci.example.com > stats/.env
+          bin/prm stats up
+          grep -q '^STATS_ADMIN_PASSWORD=.' stats/.env
+          grep -q '^STATS_KEY="ssh-ed25519 ' stats/.env
+          grep -q '^STATS_TOKEN=.' stats/.env
+          [ "$(stat -c %a stats/.env)" = 600 ]
+          grep -q '^stats.ci.example.com {' edge/sites/_stats.caddy
+          grep -q 'reverse_proxy prm-stats:8090' edge/sites/_stats.caddy
+          docker run --rm -e ACME_EMAIL=ci@example.com \
+            -v "$PWD/edge/Caddyfile:/etc/caddy/Caddyfile:ro" -v "$PWD/edge/sites:/etc/caddy/sites:ro" \
+            caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile
+      - name: this host reports, with the site's container, and nothing was set up per container
+        run: |
+          get() { sed -n "s/^$1=//p" stats/.env; }
+          jwt="$(jq -n --arg i "$(get STATS_ADMIN_EMAIL)" --arg p "$(get STATS_ADMIN_PASSWORD)" '{identity:$i,password:$p}' \
+            | curl -sf -H 'content-type: application/json' -d @- http://127.0.0.1:8090/api/collections/users/auth-with-password | jq -r .token)"
+          api() { curl -sf -H "Authorization: $jwt" "http://127.0.0.1:8090/api/collections/$1/records?perPage=200"; }
+          for i in $(seq 90); do
+            if api systems | jq -e '.items[] | select(.status == "up")' >/dev/null \
+              && api containers | jq -e '.items[] | select(.name == "s1-web-1")' >/dev/null; then ok=1; break; fi
+            sleep 2
+          done
+          api systems | jq '.items[] | {name, status}'
+          api containers | jq -c '.items[] | {name, cpu, memory}'
+          [ "${ok:-}" = 1 ]
+      - name: the agent's Docker API is read-only, and nothing listens beyond loopback
+        run: |
+          code() { curl -s -o /dev/null -w '%{http_code}' -X "${2:-GET}" "http://127.0.0.1:2377/$1"; }
+          [ "$(code containers/json)" = 200 ]
+          [ "$(code containers/s1-web-1/stop POST)" = 403 ]
+          [ "$(code volumes)" = 403 ]
+          [ "$(code exec/x/start POST)" = 403 ]
+          if docker ps --filter label=com.docker.compose.project=prm-stats --format '{{.Ports}}' | grep -q '0\.0\.0\.0\|:::'; then
+            echo "a stats port is published beyond loopback"; exit 1
+          fi
+      - name: up again changes nothing; join prints what another host needs
+        run: |
+          before="$(sha256sum stats/.env)"
+          bin/prm stats up
+          [ "$(sha256sum stats/.env)" = "$before" ]
+          out="$(bin/prm stats join)"
+          echo "$out" | grep -q '^STATS_HUB_URL=https://stats.ci.example.com$'
+          echo "$out" | grep -q '^STATS_TOKEN=.'
+      - name: down removes the route and keeps the data
+        run: |
+          bin/prm stats down
+          test ! -e edge/sites/_stats.caddy
+          docker volume inspect prm-stats_hub_data >/dev/null
+      - name: logs on failure
+        if: failure()
+        run: bin/prm stats logs --tail 100

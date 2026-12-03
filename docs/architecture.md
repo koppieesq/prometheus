@@ -21,6 +21,11 @@
   served on `MONITOR_DOMAIN` through `edge/sites/_monitor.caddy`. It reads container state from a
   `tecnativa/docker-socket-proxy` that allows only read-only container queries, on an internal network that
   only Kuma joins.
+- **stats** (optional, one per host, `prm stats`): a Beszel hub on the `edge` network (alias `prm-stats`), served
+  on `STATS_DOMAIN` through `edge/sites/_stats.caddy`, and an agent on the host's network that reports the host's
+  and every container's resource usage to it, or to another host's hub (`STATS_HUB_URL`). The agent reads the
+  Docker API through a read-only `tecnativa/docker-socket-proxy`; the proxy and the hub publish loopback-only ports
+  for it.
 - **profiles**: `cache` (valkey), `cron` (periodic command), `ws` (Node websocket). Tooling containers
   (`tools`: composer/drush, `node`: npm) exist only for `prm <site> composer|drush|npm`.
 

@@ -2,7 +2,8 @@
 
 `prm monitor` runs [Uptime Kuma](https://github.com/louislam/uptime-kuma) on the host, on a hostname of your choosing.
 It can check what a visitor sees (HTTP, certificates) and whether every container is running and healthy,
-grouped by site.
+grouped by site. For what the host and each container are using (CPU, memory, disk, network), see
+[`prm stats`](stats.md).
 
 ## Set it up
 
