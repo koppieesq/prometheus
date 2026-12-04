@@ -208,7 +208,7 @@ jobs:
       - name: up creates the admin, reads the key and token, and writes the edge route
         run: |
           echo STATS_DOMAIN=stats.ci.example.com > stats/.env
-          bin/prm stats up
+          timeout 300 bin/prm stats up   # a hang fails the job instead of running for hours
           grep -q '^STATS_ADMIN_PASSWORD=.' stats/.env
           grep -q '^STATS_KEY="ssh-ed25519 ' stats/.env
           grep -q '^STATS_TOKEN=.' stats/.env
@@ -245,7 +245,7 @@ jobs:
       - name: up again changes nothing; join prints what another host needs
         run: |
           before="$(sha256sum stats/.env)"
-          bin/prm stats up
+          timeout 300 bin/prm stats up   # a hang fails the job instead of running for hours
           [ "$(sha256sum stats/.env)" = "$before" ]
           out="$(bin/prm stats join)"
           echo "$out" | grep -q '^STATS_HUB_URL=https://stats.ci.example.com$'

@@ -153,14 +153,37 @@ stats_running() { [ -n "$(docker ps -q --filter label=com.docker.compose.project
 # stats_api: one request to the hub, as a curl config on stdin, so neither the admin password nor the session token
 # is ever on a command line; prints the response body and fails on an HTTP error. Runs in a throwaway container on
 # the edge network: the hub's image has no shell, and the host needs no curl.
-stats_api() { docker run --rm -i --network "$(edge_network)" curlimages/curl:latest -sS --fail-with-body -K -; }
+# Every request gives up after 20s, retrying while the hub is still starting, so none can hang.
+stats_api() {
+  docker run --rm -i --network "$(edge_network)" curlimages/curl:latest -sS --fail-with-body \
+    --connect-timeout 5 -m 20 --retry 5 --retry-delay 2 --retry-connrefused -K -
+}
+stats_curl_image() { # fetched up front, with its progress shown, rather than silently inside the first request
+  docker image inspect curlimages/curl:latest >/dev/null 2>&1 && return 0
+  info "fetching the curl image"
+  with_timeout 300 docker pull curlimages/curl:latest >&2 || die "could not pull curlimages/curl:latest; check the host's internet access and run prm stats up again"
+}
 curl_str() { local s="${1//\\/\\\\}"; s="${s//\"/\\\"}"; printf '"%s"' "$s"; }   # a quoted string, for JSON and curl configs alike
 json_field() { sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p"; }   # a string field of a flat JSON answer
 edge_running() { [ -n "$(docker ps -q --filter label=com.docker.compose.project=prm-edge --filter status=running)" ]; }
 
+# with_timeout <seconds> <command...>: run an external command, killed after that long (GNU timeout, or gtimeout
+# from Homebrew's coreutils on macOS; without either it just runs). Not for shell functions.
+with_timeout() {
+  local t="$1"; shift
+  if command -v timeout >/dev/null; then timeout "$t" "$@"
+  elif command -v gtimeout >/dev/null; then gtimeout "$t" "$@"
+  else "$@"; fi
+}
+
 edge_reload_if_up() { # a site can be created before the edge runs, e.g. while another server holds 80/443
   if edge_running; then
-    cmd_edge reload
+    info "reloading the edge"
+    # -T: no terminal, so it can't sit waiting on one; the timeout: a stuck reload must not stop the caller. The
+    # route file is already written, so a failed reload only delays it until the next reload.
+    with_timeout 60 docker compose -p prm-edge --env-file "$EDGE_DIR/.env" -f "$EDGE_DIR/compose.yaml" \
+      exec -T -w /etc/caddy caddy caddy reload --config /etc/caddy/Caddyfile \
+      || info "the edge did not reload within 60s; carrying on. Run 'prm edge reload' later, and see 'prm edge logs'"
   else
     info "the edge is not running; start it with: prm edge up"
   fi
@@ -1140,7 +1163,8 @@ cmd_stats() { # Beszel behind the edge: resource usage of the host and of every 
       if [ -n "$hub_url" ]; then   # this host only reports, to another host's hub
         [ -n "$(envget "$env" STATS_KEY)" ] && [ -n "$(envget "$env" STATS_TOKEN)" ] \
           || die "STATS_HUB_URL is set, so this host reports to that hub: also set STATS_KEY and STATS_TOKEN (run prm stats join on the hub's host)"
-        stats_dc up -d --wait "$@"
+        info "starting the agent"
+        stats_dc up -d --wait --wait-timeout 180 "$@" || die "the agent did not start within 3 minutes: prm stats logs agent"
         info "this host's agent reports to $hub_url; it shows up there, with its containers, within a minute"
         return 0
       fi
@@ -1151,7 +1175,8 @@ cmd_stats() { # Beszel behind the edge: resource usage of the host and of every 
       [ -n "$(envget "$env" STATS_ADMIN_EMAIL)" ] || envset "$env" STATS_ADMIN_EMAIL "admin@$domain"
       [ -n "$(envget "$env" STATS_ADMIN_PASSWORD)" ] || envset "$env" STATS_ADMIN_PASSWORD "$(random_secret)"
       chmod 600 "$env"
-      stats_dc up -d --wait hub
+      info "starting the hub"
+      stats_dc up -d --wait --wait-timeout 180 hub || die "the hub did not become healthy within 3 minutes: prm stats logs hub"
       cat > "$STATS_ROUTE" <<EOF
 # Written by 'prm stats up' from STATS_DOMAIN in stats/.env. Deleted by 'prm stats down'.
 $domain {
@@ -1160,8 +1185,13 @@ $domain {
 }
 EOF
       edge_reload_if_up
-      if [ -z "$(envget "$env" STATS_KEY)" ] || [ -z "$(envget "$env" STATS_TOKEN)" ]; then cmd_stats_connect; fi
-      stats_dc up -d --wait "$@"
+      if [ -z "$(envget "$env" STATS_KEY)" ] || [ -z "$(envget "$env" STATS_TOKEN)" ]; then
+        stats_curl_image
+        info "logging in to the hub for its key and registration token"
+        cmd_stats_connect
+      fi
+      info "starting the agent"
+      stats_dc up -d --wait --wait-timeout 180 "$@" || die "the agent did not start within 3 minutes: prm stats logs agent"
       info "Beszel: https://$domain/ - log in as $(envget "$env" STATS_ADMIN_EMAIL), password: STATS_ADMIN_PASSWORD in $env"
       info "this host and each of its containers show up within a minute. Another host: prm stats join"
       ;;
