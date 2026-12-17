@@ -205,6 +205,13 @@ A new minor or major version only arrives if the constraint allows it (e.g. `^11
 doesn't). `prm versions`, at the end of the run, shows each site's core version (read from
 `core/lib/Drupal.php`).
 
+**Exact pins.** If `composer.json` pins a core package to one version
+(`"drupal/core-recommended": "11.4.12"`), there is nothing to update to, and composer refuses that
+version itself once it has a security advisory ("these were not loaded, because they are affected
+by security advisories"). So before the update, each exactly pinned `drupal/core` or
+`drupal/core-*` package (`require-dev` too) is loosened to the same minor: `11.4.12` becomes
+`~11.4.12`, which allows 11.4.13, 11.4.14 and so on, never 11.5. That changes `composer.json`.
+
 ```sh
 bin/prm all backup
 bin/prm update
@@ -217,22 +224,23 @@ bin/prm update-drupals --dry-run     # see what it will run
 bin/prm update-drupals               # or --site alpha,beta / --skip gamma / --no-composer
 ```
 
-**Git-cloned sites.** The update rewrites `composer.lock` on the server, so it no longer matches
-the one in the site's repository. At the end of the run, `prm update` and `prm update-drupals` warn
-about every git-cloned Drupal site whose `composer.lock` has uncommitted changes, and print the
-command that commits it. The warning repeats on every run until the lock is committed:
+**Git-cloned sites.** The update rewrites `composer.lock` (and `composer.json`, if a pin was
+loosened) on the server, so they no longer match the site's repository. At the end of the run,
+`prm update` and `prm update-drupals` warn about every git-cloned Drupal site whose `composer.json`
+or `composer.lock` has uncommitted changes, and print the command that commits them. The warning
+repeats on every run until they're committed:
 
 ```
-==> WARNING: blog's composer.lock has uncommitted changes (Drupal core was updated on the server).
-==>          Commit it to the site's repository before the next git pull there:
-==>            git -C /opt/prometheus/sites/blog/app commit -m 'Update Drupal core' -- composer.lock && git -C /opt/prometheus/sites/blog/app push
+==> WARNING: blog has uncommitted changes to composer.json composer.lock (Drupal core was updated on the server).
+==>          Commit them to the site's repository before the next git pull there:
+==>            git -C /opt/prometheus/sites/blog/app commit -m 'Update Drupal core' -- composer.json composer.lock && git -C /opt/prometheus/sites/blog/app push
 ```
 
-Commit and push it from the server, then `git pull` the change where you develop. Or, if you'd
-rather make the update in the repository, discard it:
+Commit and push them from the server, then `git pull` the change where you develop. Or, if you'd
+rather make the update in the repository, discard them:
 
 ```sh
-git -C sites/blog/app checkout composer.lock   # then pull a lock that has the new core
+git -C sites/blog/app checkout composer.json composer.lock   # then pull a lock that has the new core
 git -C sites/blog/app pull
 bin/prm blog composer install --no-dev
 bin/prm blog deploy
