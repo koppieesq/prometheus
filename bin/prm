@@ -28,6 +28,11 @@
 #   prm <site> composer|drush|npm|npx ...
 #   prm <site> run <command...>         python sites: a one-off command in the app's image, e.g. a data import
 set -euo pipefail
+# Compose prefers a variable from the environment to the site's --env-file, and the official PHP
+# image that prm/cli is built on exports PHP_VERSION (its own, e.g. 8.4.29). So under
+# `update-drupals` every site's ${PHP_VERSION:-8.4} became that, and compose went off building a
+# prm/php-tools:8.4.29 nobody asked for. A site's PHP comes from its site.env, nowhere else.
+unset PHP_VERSION
 
 ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 SITES_DIR="${PRM_SITES_DIR:-$ROOT/sites}"
