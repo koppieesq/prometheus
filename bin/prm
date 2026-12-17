@@ -8,10 +8,12 @@
 #   prm all [--type T[,T...]] <command> [args]   run a site command against every site (or every site of a type)
 #   prm update [--no-cache] [--no-drupals]   security updates: pull every image, rebuild php, restart what was
 #                                       running; if all of that worked, update-drupals --site <the running Drupal sites>
-#                                       (--no-drupals: don't); then the version table, what changed colored green
-#   prm update-drupals [--site a,b] [--skip c] [--no-composer] [--dry-run]   every Drupal site: composer install,
-#                                       clear css/js/php caches, drush updb -y + cr, restart php; no cim
-#                                       (updatealldrupals, run in the prm/cli image)
+#                                       (--no-drupals: don't); then the version table, what changed colored green,
+#                                       and a warning for each git-cloned site whose composer.lock needs committing
+#   prm update-drupals [--site a,b] [--skip c] [--no-composer] [--dry-run]   every Drupal site: composer update
+#                                       of Drupal core (within composer.json's constraint), clear css/js/php caches,
+#                                       drush updb -y + cr, restart php; no cim (updatealldrupals, run in the prm/cli
+#                                       image). Warns about each git-cloned site whose composer.lock it changed.
 #   prm versions                        what every site is running: php/python, nginx, Drupal core, and the edge's caddy
 #   prm migrate <site> <domains> --code <dir> --db <dump> [--files <dir>] [--from-site <dir>] [--docroot <path>]   import an existing site
 #   prm migrate-static <site> <domains> --code <dir> [--docroot <path>]   import an existing plain-HTML site (nginx only)
@@ -551,7 +553,7 @@ cmd_update() { # security updates: refresh every image, rebuild php, restart wha
       # its own prm/cli container, told exactly which sites: a stopped one stays stopped (its
       # drush and php restart would start it). A subshell, so its die can't skip the versions table.
       info "--- update-drupals: $sites ---"
-      if (cmd_update_drupals --site "$sites"); then :; else rc=1; failed="$failed update-drupals"; fi
+      if (PRM_DEFER_LOCK_WARNINGS=1 cmd_update_drupals --site "$sites"); then :; else rc=1; failed="$failed update-drupals"; fi
     else
       info "no running Drupal site: skipping update-drupals"
     fi
@@ -559,6 +561,7 @@ cmd_update() { # security updates: refresh every image, rebuild php, restart wha
   [ -n "$failed" ] && info "failed:$failed"
   info "--- versions now running ---"
   cmd_versions "$before"
+  [ $drupals = 1 ] && lock_warnings
   return $rc
 }
 
@@ -590,7 +593,7 @@ build_cli() {
 #   and the docker daemon resolves bind mounts on the host, so they must mean the same thing inside;
 # - the docker socket, and the caller's uid plus the socket's group, so what it writes is ours.
 cmd_update_drupals() {
-  local sock=/var/run/docker.sock tty=() gid mounts
+  local sock=/var/run/docker.sock tty=() gid mounts rc=0
   build_cli
   mounts=(-v "$ROOT:$ROOT" -v "$sock:$sock")
   case "$SITES_DIR/" in "$ROOT"/*) ;; *) mounts+=(-v "$SITES_DIR:$SITES_DIR");; esac
@@ -600,7 +603,32 @@ cmd_update_drupals() {
   docker run --rm -i ${tty[@]+"${tty[@]}"} -u "$(id -u):$(id -g)" --group-add "$gid" \
     -e HOME=/tmp -e PRM_ROOT="$ROOT" -e PRM_SITES_DIR="$SITES_DIR" \
     -e PRM_HARDENED="${PRM_HARDENED:-0}" -e EDGE_NETWORK="$(edge_network)" \
-    "${mounts[@]}" -w "$ROOT" "$CLI_IMAGE" updateme "$@"
+    "${mounts[@]}" -w "$ROOT" "$CLI_IMAGE" updateme "$@" || rc=$?
+  # under `prm update`, which prints this itself, last, below the versions table
+  [ -n "${PRM_DEFER_LOCK_WARNINGS:-}" ] || lock_warnings
+  return $rc
+}
+
+# lock_warnings: for each git-cloned Drupal site whose composer.lock differs from its last commit
+# (update-drupals updates core on the server), a reminder to commit it. Otherwise the next
+# `git pull` there stops on a conflict, or brings back the old core. Repeats on every run until
+# the lock is committed or discarded.
+lock_warnings() {
+  local site env app p lock
+  command -v git >/dev/null || return 0   # no git on the host: no git-cloned sites either
+  for site in $(site_names); do
+    env="$(site_env "$site")"
+    case "$(envget "$env" APP_TYPE generic)" in drupal|headless) ;; *) continue;; esac
+    app="$(envget "$env" SITE_DIR)/app"
+    [ -d "$app/.git" ] || continue
+    p="$(envget "$env" PROJECT_DIR .)"; lock=composer.lock; [ "$p" = . ] || lock="$p/composer.lock"
+    [ -f "$app/$lock" ] || continue
+    if [ -n "$(git -c safe.directory="$app" -C "$app" status --porcelain -- "$lock" 2>/dev/null)" ]; then
+      info "WARNING: $site's composer.lock has uncommitted changes (Drupal core was updated on the server)."
+      info "         Commit it to the site's repository before the next git pull there:"
+      info "           git -C $app commit -m 'Update Drupal core' -- $lock && git -C $app push"
+    fi
+  done
 }
 
 # versions_rows: one "site|type|runtime|nginx|db|drupal" line per site, read from the live containers
