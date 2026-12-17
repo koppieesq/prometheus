@@ -402,8 +402,9 @@ prm update [--no-cache] [--no-drupals]   security updates: pull every image (php
 prm update-drupals [--site a,b] [--skip c] [--no-composer] [--dry-run]
                                     every Drupal site: update Drupal core (composer update, within
                                     composer.json's constraint), clear css/js/php caches, drush updb
-                                    + cr, restart php (no config import); warns about each git-cloned
-                                    site whose composer.lock it changed, so you commit it
+                                    + cr, restart php (no config import); an exact core pin is loosened
+                                    to ~ first. Warns about each git-cloned site whose
+                                    composer.json/.lock it changed, so you commit them
                                     (updatealldrupals, run in a container; see docs/operations.md)
 prm versions                        php/python, nginx and Drupal core per site, and the edge's caddy
 prm migrate <site> <domains> --code <dir> --db <dump> [--files <dir>] [--from-site <dir>]
