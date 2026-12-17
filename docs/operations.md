@@ -112,8 +112,7 @@ When advisories land for PHP, nginx, OpenSSL, Caddy or Drupal core, this is the 
 ```sh
 bin/prm versions               # before: what is actually running
 bin/prm all backup             # cheap insurance; MariaDB may be recreated too
-bin/prm update                 # every image, every site, plus the edge; then update-drupals
-# a new Drupal core is a composer.lock change first: see "Drupal core" below
+bin/prm update                 # every image, every site, plus the edge; then Drupal core (update-drupals)
 ```
 
 `prm update` does this, site by site:
@@ -126,6 +125,7 @@ bin/prm update                 # every image, every site, plus the edge; then up
 | MariaDB, Valkey, Node | pulls their tags (`11.8`, `8`, `24`) | no |
 | Caddy (the edge) | pulls `caddy:2-alpine` and recreates the edge if it is running | no |
 | Python sites | rebuilds on the newest `python:<version>-slim-trixie` | no |
+| Drupal core | `update-drupals`, last (below): `composer update` of core within each site's constraint | no |
 
 Then it recreates only the containers whose image changed and waits until they are healthy. A site
 that was **stopped stays stopped**: its images are refreshed and its next `prm <site> up` uses them.
@@ -198,43 +198,50 @@ Then change the version:
 
 ### Drupal core
 
-Core is in each site's `composer.lock`, not in an image. `prm update` ends with `update-drupals`,
-which runs `composer install`, so it installs what each lock pins and never moves core to a new
-version. To get a new core, change the lock first.
-`prm versions` shows each site's core version (read from `core/lib/Drupal.php`).
-
-**The site's code is a git clone (the normal case).** Update the lock where you develop, then
-deploy:
-
-```sh
-# in the site's repository (DDEV: ddev composer ...)
-composer update "drupal/core-*" --with-all-dependencies
-git commit -am "Drupal core security update" && git push
-
-# on the VPS, per site
-git -C sites/blog/app pull
-bin/prm blog composer install --no-dev
-bin/prm blog deploy                  # drush deploy: updatedb, config:import, cache:rebuild; restarts php
-```
-
-**The code isn't tracked in git** (e.g. the per-site copies `prm migrate` made of a multisite).
-Update in place. `--type` limits `prm all` to the Drupal sites:
+`prm update` updates Drupal core too: its last step, `update-drupals`, runs
+`composer update drupal/core 'drupal/core-*' --with-all-dependencies` on each running Drupal site.
+That installs the newest core that the site's `composer.json` allows, so security releases land.
+A new minor or major version only arrives if the constraint allows it (e.g. `^11` does, `~11.2.0`
+doesn't). `prm versions`, at the end of the run, shows each site's core version (read from
+`core/lib/Drupal.php`).
 
 ```sh
-bin/prm all --type drupal,headless backup
-bin/prm all --type drupal,headless composer update "drupal/core-*" --with-all-dependencies --no-dev
-bin/prm all --type drupal,headless deploy
-bin/prm versions
+bin/prm all backup
+bin/prm update
 ```
 
-Or, to install whatever each site's lock now says and deploy, every Drupal site in one go:
+To update only the Drupal sites, without pulling and rebuilding every image:
 
 ```sh
 bin/prm update-drupals --dry-run     # see what it will run
 bin/prm update-drupals               # or --site alpha,beta / --skip gamma / --no-composer
 ```
 
-Per site, `update-drupals` runs `composer install --no-dev`, empties the `css/`, `js/` and `php/`
+**Git-cloned sites.** The update rewrites `composer.lock` on the server, so it no longer matches
+the one in the site's repository. At the end of the run, `prm update` and `prm update-drupals` warn
+about every git-cloned Drupal site whose `composer.lock` has uncommitted changes, and print the
+command that commits it. The warning repeats on every run until the lock is committed:
+
+```
+==> WARNING: blog's composer.lock has uncommitted changes (Drupal core was updated on the server).
+==>          Commit it to the site's repository before the next git pull there:
+==>            git -C /opt/prometheus/sites/blog/app commit -m 'Update Drupal core' -- composer.lock && git -C /opt/prometheus/sites/blog/app push
+```
+
+Commit and push it from the server, then `git pull` the change where you develop. Or, if you'd
+rather make the update in the repository, discard it:
+
+```sh
+git -C sites/blog/app checkout composer.lock   # then pull a lock that has the new core
+git -C sites/blog/app pull
+bin/prm blog composer install --no-dev
+bin/prm blog deploy
+```
+
+To keep a host on whatever each lock pins (no core updates), set
+`composer_args: 'install --no-dev --no-interaction'` in `update-drupals.yml` (below).
+
+Per site, `update-drupals` runs that composer update, empties the `css/`, `js/` and `php/`
 caches in the uploads, runs `drush updb -y` and `drush cr`, then restarts php so opcache drops the old
 code. It doesn't run `prm <site> deploy`, because `drush deploy` includes `config:import`, and
 importing config unattended on every site can wipe a site whose sync directory is empty or stale.
@@ -250,6 +257,7 @@ the top of the checkout (not committed) with any keys from the tool's
 [robo.yml](https://github.com/koppieesq/updatealldrupals/blob/main/robo.yml), e.g.:
 
 ```yaml
+composer_args: 'install --no-dev --no-interaction'   # install what each lock pins; don't update core
 clear_file_dirs: []        # don't touch the uploads
 drush_commands:            # replaces the default list (updb -y, cr)
   - 'updb -y'
@@ -257,9 +265,11 @@ drush_commands:            # replaces the default list (updb -y, cr)
   - 'cr'
 ```
 
-Keep the quotes around `"drupal/core-*"` so the shell doesn't expand it. `deploy` is required, not
-optional: it runs the database updates, and with `PHP_OPCACHE_VALIDATE=0` php keeps serving the old
-core from opcache until it restarts.
+To update one site by hand: `bin/prm <site> composer update drupal/core "drupal/core-*"
+--with-all-dependencies --no-dev`, then `bin/prm <site> deploy`. Keep the quotes around
+`"drupal/core-*"` so the shell doesn't expand it. `deploy` (or `update-drupals --site <site>`) is
+required, not optional: it runs the database updates, and with `PHP_OPCACHE_VALIDATE=0` php keeps
+serving the old core from opcache until it restarts.
 
 ### A PHP minor version (8.4 -> 8.5)
 

@@ -400,8 +400,10 @@ prm update [--no-cache] [--no-drupals]   security updates: pull every image (php
                                     worked, update-drupals on the running Drupal sites; then
                                     `prm versions` (what changed is colored: green = new stable version)
 prm update-drupals [--site a,b] [--skip c] [--no-composer] [--dry-run]
-                                    every Drupal site: composer install, clear css/js/php caches, drush updb
-                                    + cr, restart php (no config import)
+                                    every Drupal site: update Drupal core (composer update, within
+                                    composer.json's constraint), clear css/js/php caches, drush updb
+                                    + cr, restart php (no config import); warns about each git-cloned
+                                    site whose composer.lock it changed, so you commit it
                                     (updatealldrupals, run in a container; see docs/operations.md)
 prm versions                        php/python, nginx and Drupal core per site, and the edge's caddy
 prm migrate <site> <domains> --code <dir> --db <dump> [--files <dir>] [--from-site <dir>]
@@ -450,8 +452,7 @@ docs/                  architecture, sizing, operations, monitoring, stats, loca
   `prm stats` does the same for the Beszel agent; it and the hub publish loopback-only ports for that agent,
   which shares the host's network ([docs/stats.md](docs/stats.md)).
 - Patching is `prm update` (every image, every site, the edge, then `update-drupals` on the running
-  Drupal sites) and `prm versions` to prove it. A new Drupal core is a `composer update` of the lock
-  first. Runbook: [docs/operations.md](docs/operations.md#security-updates-the-routine).
+  Drupal sites, which updates Drupal core) and `prm versions` to prove it. Runbook: [docs/operations.md](docs/operations.md#security-updates-the-routine).
 
 ## License
 
